@@ -12,9 +12,31 @@ properties:
     type: int
     default: 35
     description: |
-      The delay (ms) after manual input stops before inertia starts. Must be 1-65535.
-      IMPORTANT: To prevent "bouncing" or accidental triggers during manual movement,
-      set this to AT LEAST TWICE the sensor's polling interval (e.g., 30ms for a 15ms sensor).
+      Fallback for each omitted trigger delay and release window (1-65535 ms).
+
+  move-trigger-ms:
+    type: int
+    description: |
+      Without touch events, delay from the last pointer movement until inertia starts (1-65535 ms).
+      Defaults to trigger-ms.
+
+  scroll-trigger-ms:
+    type: int
+    description: |
+      Without touch events, delay from the last scroll until inertia starts (1-65535 ms).
+      Defaults to trigger-ms.
+
+  move-release-ms:
+    type: int
+    description: |
+      Maximum age of the last pointer movement when the last finger lifts
+      (1-65535 ms, exclusive). Defaults to trigger-ms. Does not delay inertia.
+
+  scroll-release-ms:
+    type: int
+    description: |
+      Maximum age of the last nonzero scroll frame when the last finger lifts
+      (1-65535 ms, exclusive). Defaults to trigger-ms. Does not delay inertia.
 
   move-decay-factor-int:
     type: int
@@ -72,6 +94,18 @@ properties:
     description: |
       Scroll inertia stops when both axes are at or below this value.
       Must be non-negative and less than scroll-threshold-start.
+
+  touch-codes:
+    type: array
+    description: |
+      INPUT_EV_KEY codes for contact. The last release starts inertia.
+      Defaults to INPUT_BTN_TOUCH. Up to 32 codes.
+
+  cancel-codes:
+    type: array
+    description: |
+      INPUT_EV_KEY codes that stop inertia on a nonzero event value.
+      Defaults to INPUT_BTN_TOUCH. A code can also appear in touch-codes.
 
   cancel-scroll-inertia-on-ctrl:
     type: boolean

@@ -6,6 +6,7 @@
 #include <behaviors.dtsi>
 #include <dt-bindings/zmk/keys.h>
 #include <dt-bindings/zmk/kscan_mock.h>
+#include <zephyr/dt-bindings/input/input-event-codes.h>
 
 / {
     keymap {
@@ -28,7 +29,25 @@
         scroll-report-interval-ms = <100>;
         scroll-threshold-start = <2>;
         scroll-threshold-stop = <0>;
+        scroll-release-ms = <50>;
         cancel-scroll-inertia-on-ctrl;
+    };
+
+    timing_inertia: timing_inertia {
+        compatible = "zmk,input-processor-inertia";
+        #input-processor-cells = <0>;
+        trigger-ms = <55>;
+        move-trigger-ms = <15>;
+        scroll-trigger-ms = <85>;
+        move-release-ms = <100>;
+        scroll-release-ms = <20>;
+    };
+
+    custom_inertia: custom_inertia {
+        compatible = "zmk,input-processor-inertia";
+        #input-processor-cells = <0>;
+        touch-codes = <INPUT_BTN_8 INPUT_BTN_9>;
+        cancel-codes = <INPUT_BTN_8 INPUT_BTN_0 INPUT_BTN_1 INPUT_BTN_2>;
     };
 };
 
