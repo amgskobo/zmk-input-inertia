@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <dt-bindings/zmk/modifiers.h>
+
 / {
     input_processors {
         zip_inertia: zip_inertia {
@@ -21,7 +23,7 @@
             scroll-threshold-start = <2>;
             scroll-threshold-stop = <0>;
 
-            // cancel-scroll-inertia-on-ctrl;
+            // cancel-modifiers = <(MOD_LCTL | MOD_RCTL)>;
         };
     };
 };

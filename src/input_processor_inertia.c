@@ -53,7 +53,7 @@ struct inertia_config {
     const uint16_t *cancel_codes;
     size_t touch_count;
     size_t cancel_count;
-    bool cancel_scroll_inertia_on_ctrl;
+    uint8_t cancel_modifiers;
 };
 
 struct inertia_motion_state {
@@ -93,8 +93,9 @@ static uint16_t inertia_abs_i16(int16_t value) {
     return value < 0 ? (uint16_t)(-(int32_t)value) : (uint16_t)value;
 }
 
-static bool ctrl_mod_is_active(void) {
-    return (zmk_hid_get_keyboard_report()->body.modifiers & (MOD_LCTL | MOD_RCTL)) != 0;
+static bool scroll_modifier_active(const struct inertia_config *config) {
+    return config->cancel_modifiers &&
+           (zmk_hid_get_keyboard_report()->body.modifiers & config->cancel_modifiers);
 }
 
 static void clear_motion_state(struct inertia_motion_state *motion) {
@@ -354,7 +355,7 @@ static void scroll_decay_callback(struct k_work *work) {
         k_mutex_unlock(&data->lock);
         return;
     }
-    if (config->cancel_scroll_inertia_on_ctrl && ctrl_mod_is_active()) {
+    if (scroll_modifier_active(config)) {
         atomic_inc(&stream->scroll.generation);
         clear_motion_state(&stream->scroll);
         k_mutex_unlock(&data->lock);
@@ -465,7 +466,7 @@ static int inertia_handle_event(const struct device *dev, struct input_event *ev
         inertia_frame_add(&stream->move.frame, move_x ? INERTIA_AXIS_X : INERTIA_AXIS_Y,
                           event->value);
     } else if (scroll_x || scroll_y) {
-        if (config->cancel_scroll_inertia_on_ctrl && ctrl_mod_is_active()) {
+        if (scroll_modifier_active(config)) {
             for (size_t i = 0U; i < INERTIA_STREAM_COUNT; i++) {
                 cancel_stream_locked(&data->streams[i]);
             }
@@ -551,6 +552,8 @@ static const struct zmk_input_processor_driver_api inertia_driver_api = {
                  "scroll-report-interval-ms must be between 1 and 65535");                         \
     BUILD_ASSERT(DT_INST_PROP(n, trigger_ms) > 0 && DT_INST_PROP(n, trigger_ms) <= UINT16_MAX,     \
                  "trigger-ms must be between 1 and 65535");                                        \
+    BUILD_ASSERT(DT_INST_PROP(n, cancel_modifiers) <= UINT8_MAX,                                   \
+                 "cancel-modifiers must be an 8-bit ZMK modifier mask");                          \
     CHECK_CODES(n, touch_codes)                                                                    \
     CHECK_CODES(n, cancel_codes)                                                                   \
     static const uint16_t touch_codes_##n[] = DT_INST_PROP_OR(n, touch_codes, {INPUT_BTN_TOUCH});  \
@@ -586,7 +589,9 @@ static const struct zmk_input_processor_driver_api inertia_driver_api = {
         .scroll_trigger_ms = TIMING_MS(n, scroll_trigger_ms),                                      \
         .move_release_ms = TIMING_MS(n, move_release_ms),                                          \
         .scroll_release_ms = TIMING_MS(n, scroll_release_ms),                                      \
-        .cancel_scroll_inertia_on_ctrl = DT_INST_PROP(n, cancel_scroll_inertia_on_ctrl),           \
+        .cancel_modifiers = DT_INST_PROP(n, cancel_modifiers) |                                    \
+                            (DT_INST_PROP(n, cancel_scroll_inertia_on_ctrl)                        \
+                                 ? (MOD_LCTL | MOD_RCTL) : 0),                                     \
     };                                                                                             \
     static struct inertia_data processor_inertia_data_##n;                                         \
     DEVICE_DT_INST_DEFINE(n, inertia_init, NULL, &processor_inertia_data_##n,                      \

@@ -74,7 +74,7 @@ manifest:
     cancel-codes = <INPUT_BTN_TOUCH INPUT_BTN_0 INPUT_BTN_1 INPUT_BTN_2>; // 慣性を停止するイベントコード
 
     // 任意: Ctrl 押下中はスクロール慣性を停止/抑止する
-    cancel-scroll-inertia-on-ctrl;
+    cancel-modifiers = <(MOD_LCTL | MOD_RCTL)>;
 };
 ```
 
@@ -169,7 +169,8 @@ ZMKが動作する多くの組み込みMCUは、浮動小数点演算（float/do
 | `scroll-threshold-stop` | int | 0 | 両軸がこの値以下になると停止。範囲は0以上かつ`scroll-threshold-start`未満。 |
 | `touch-codes` | array | `<INPUT_BTN_TOUCH>` | タッチとして扱う`INPUT_EV_KEY`のコード（最大32個）。 |
 | `cancel-codes` | array | `<INPUT_BTN_TOUCH>` | 指定したコードの`INPUT_EV_KEY`イベントで値が0以外なら、同じリスナーのカーソルとスクロールの慣性が止まります。 |
-| `cancel-scroll-inertia-on-ctrl` | bool | false | Ctrl 押下中はスクロール慣性を停止し、新たな慣性も抑止します。Ctrl+ホイールによる意図しないズームを防げます。 |
+| `cancel-modifiers` | int | 0 | 指定した修飾キーのいずれかを押している間、スクロール慣性を停止し、新たな慣性も抑止します。左右のShiftを指定する例：`(MOD_LSFT \| MOD_RSFT)`。 |
+| `cancel-scroll-inertia-on-ctrl` | bool | false | **非推奨。** `cancel-modifiers`に左右のCtrlを追加し、どちらかを押している間はスクロール慣性を停止・抑止します。互換性のために残しています。代わりに `cancel-modifiers = <(MOD_LCTL \| MOD_RCTL)>;` を使ってください。 |
 
 ### decay factor の範囲
 

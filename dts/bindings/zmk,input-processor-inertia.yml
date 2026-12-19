@@ -107,8 +107,14 @@ properties:
       INPUT_EV_KEY codes that stop inertia on a nonzero event value.
       Defaults to INPUT_BTN_TOUCH. A code can also appear in touch-codes.
 
+  cancel-modifiers:
+    type: int
+    default: 0
+    description: |
+      ZMK modifier mask. Holding any selected modifier stops active scroll
+      inertia and suppresses new scroll inertia.
+
   cancel-scroll-inertia-on-ctrl:
     type: boolean
     description: |
-      When set to true, stop active scroll inertia and suppress new scroll inertia while Ctrl is pressed.
-      This is useful to avoid accidental host-side zoom actions from Ctrl+wheel.
+      Adds both Ctrl keys to cancel-modifiers to prevent accidental Ctrl+wheel zoom.

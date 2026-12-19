@@ -70,7 +70,7 @@ Add the following line to your keyboard's DTS file.
     cancel-codes = <INPUT_BTN_TOUCH INPUT_BTN_0 INPUT_BTN_1 INPUT_BTN_2>; // Event codes that stop inertia.
 
     // Optional: stop/suppress scroll inertia while Ctrl is pressed.
-    cancel-scroll-inertia-on-ctrl;
+    cancel-modifiers = <(MOD_LCTL | MOD_RCTL)>;
 };
 ```
 
@@ -165,7 +165,8 @@ This module performs the hot-path calculation with 32-bit integer arithmetic. Th
 | `scroll-threshold-stop` | int | 0 | Scroll inertia stops when both axes are at or below this value. Range: 0 to one less than `scroll-threshold-start`. |
 | `touch-codes` | array | `<INPUT_BTN_TOUCH>` | `INPUT_EV_KEY` codes indicating contact (up to 32). |
 | `cancel-codes` | array | `<INPUT_BTN_TOUCH>` | An `INPUT_EV_KEY` event with a listed code and a nonzero value stops pointer and scroll inertia on the same listener. |
-| `cancel-scroll-inertia-on-ctrl` | bool | false | Stop active scroll inertia and suppress new scroll inertia while Ctrl is held, so Ctrl+wheel does not zoom the host by accident. |
+| `cancel-modifiers` | int | 0 | Holding any selected modifier stops active scroll inertia and suppresses new scroll inertia. Combine ZMK modifiers with `\|`, e.g. `(MOD_LSFT \| MOD_RSFT)` for either Shift. |
+| `cancel-scroll-inertia-on-ctrl` | bool | false | **Deprecated.** Adds both Ctrl keys to `cancel-modifiers`. Holding either Ctrl key stops active scroll inertia and suppresses new scroll inertia. Retained for backward compatibility. Use `cancel-modifiers = <(MOD_LCTL \| MOD_RCTL)>;` instead. |
 
 ### Decay factor range
 

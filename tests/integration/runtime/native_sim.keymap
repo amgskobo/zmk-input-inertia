@@ -6,6 +6,7 @@
 #include <behaviors.dtsi>
 #include <dt-bindings/zmk/keys.h>
 #include <dt-bindings/zmk/kscan_mock.h>
+#include <dt-bindings/zmk/modifiers.h>
 #include <zephyr/dt-bindings/input/input-event-codes.h>
 
 / {
@@ -48,6 +49,19 @@
         #input-processor-cells = <0>;
         touch-codes = <INPUT_BTN_8 INPUT_BTN_9>;
         cancel-codes = <INPUT_BTN_8 INPUT_BTN_0 INPUT_BTN_1 INPUT_BTN_2>;
+    };
+
+    modifier_inertia: modifier_inertia {
+        compatible = "zmk,input-processor-inertia";
+        #input-processor-cells = <0>;
+        cancel-modifiers = <(MOD_LSFT | MOD_RALT)>;
+    };
+
+    combined_inertia: combined_inertia {
+        compatible = "zmk,input-processor-inertia";
+        #input-processor-cells = <0>;
+        cancel-modifiers = <MOD_LSFT>;
+        cancel-scroll-inertia-on-ctrl;
     };
 };
 
