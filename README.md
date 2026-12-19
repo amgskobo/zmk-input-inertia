@@ -44,10 +44,14 @@ Add the following line to your keyboard's DTS file.
 ### 3. DTS Instance Configuration
 
 ```dts
+#include <zephyr/dt-bindings/input/input-event-codes.h>
+
 &zip_inertia {
-    // Initiation delay (Wait time after input stops before starting inertia)
-    // Recommended: AT LEAST 2x your sensor's polling interval (e.g., 30ms for 15ms sensor).
-    trigger-ms = <35>;
+    trigger-ms = <35>;                 // Default for the following four settings (ms).
+    move-trigger-ms = <20>;            // Without touch events: delay from the last pointer movement until inertia starts (ms).
+    scroll-trigger-ms = <35>;          // Without touch events: delay from the last scroll until inertia starts (ms).
+    move-release-ms = <20>;            // With touch events: time to lift after the last pointer movement (ms).
+    scroll-release-ms = <50>;          // With touch events: time to lift all fingers after the last scroll (ms).
 
     // --- Mouse Movement Settings ---
     move-decay-factor-int = <90>;       // Velocity retained per update (0-99%)
@@ -61,8 +65,12 @@ Add the following line to your keyboard's DTS file.
     scroll-threshold-start = <2>;      // Start threshold (pix/report)
     scroll-threshold-stop = <0>;       // Stop threshold (pix/report)
 
+    // --- Touch and Cancellation ---
+    touch-codes = <INPUT_BTN_TOUCH>; // Event codes treated as touch.
+    cancel-codes = <INPUT_BTN_TOUCH INPUT_BTN_0 INPUT_BTN_1 INPUT_BTN_2>; // Event codes that stop inertia.
+
     // Optional: stop/suppress scroll inertia while Ctrl is pressed.
-    cancel-scroll-inertia-on-ctrl;
+    cancel-modifiers = <(MOD_LCTL | MOD_RCTL)>;
 };
 ```
 
@@ -91,18 +99,30 @@ This inertia processor sends synthesized inertia events directly to the HID endp
 > **Sharing with Scroll and Mouse Move**
 > To instantly stop inertia when moving the mouse cursor during inertial scrolling (or vice versa), **Scroll and Mouse Move must reference the same Device Tree Node (`&zip_inertia`).** This allows them to share state, detect different operations, and perform a natural stop.
 
+### 5. Touch Events
+
+On devices that report `INPUT_BTN_TOUCH`, inertia starts as soon as you lift your finger, without waiting for the inactivity timer. Touch the same pad again to stop inertia.
+Use `touch-codes` to list the `INPUT_EV_KEY` codes that indicate contact and `cancel-codes` to list those that stop inertia.
+`move-release-ms` and `scroll-release-ms` set how long you have to lift all fingers after the last pointer movement or scroll, respectively. If the window has expired when you lift, inertia does not start.
+
 ---
 
 ## 🚀 Optimization Guide
 
-### The "2x Rule" (trigger-ms)
+### The "2x Rule" without touch events
 
-For a smooth operation feel, the `trigger-ms` setting is crucial.
+For a smooth operation feel, the `trigger-ms` setting (or `move-trigger-ms` and `scroll-trigger-ms` if configured separately) is crucial.
 
 * **Problem:** ZMK processes X and Y axis movements as separate events. Due to processing jitter, the next packet may be delayed by a few milliseconds.
-* **Solution:** Set `trigger-ms` to at least **twice your sensor's polling interval**.
+* **Solution:** Set each delay to at least **twice your sensor's polling interval**.
   * Example: For a sensor that reports every 15ms, **30ms** or **35ms** is recommended.
 * **Reason:** This prevents false "stop" detection due to variance in sensor report intervals or processing timing. Providing this buffer ensures that inertia is not accidentally triggered (causing cursor jumpiness) while operation is still ongoing.
+
+### Tuning the scroll release window (scroll-release-ms)
+
+When you scroll with two fingers, one finger may lift slightly later than the other. As a result, lifting both fingers after the last scroll can take longer than lifting one finger after moving the pointer.
+Increase `scroll-release-ms` to give yourself more time to lift your fingers after scrolling. This setting applies only to scrolling.
+Shorten `scroll-release-ms` if scrolling continues after you pause and lift.
 
 ---
 
@@ -130,7 +150,11 @@ This module performs the hot-path calculation with 32-bit integer arithmetic. Th
 
 | Property | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `trigger-ms` | int | 35 | Delay after manual input stops before inertia starts. Range: 1-65535 ms. Set it to at least twice the sensor's polling interval. |
+| `trigger-ms` | int | 35 | Fallback for each of the following four settings when omitted. Range: 1-65535 ms. |
+| `move-trigger-ms` | int | `trigger-ms` | Without touch events, delay from the last pointer movement until inertia starts (1-65535 ms). |
+| `scroll-trigger-ms` | int | `trigger-ms` | Without touch events, delay from the last scroll until inertia starts (1-65535 ms). |
+| `move-release-ms` | int | `trigger-ms` | With touch events, time to lift after the last pointer movement (1-65535 ms). |
+| `scroll-release-ms` | int | `trigger-ms` | With touch events, time to lift all fingers after the last scroll (1-65535 ms). |
 | `move-decay-factor-int` | int | 90 | Velocity retained per report interval. Range: 0-99%. Higher is slipperier. |
 | `move-report-interval-ms` | int | 35 | Interval between inertia movement reports. Range: 1-65535 ms. |
 | `move-threshold-start` | int | 15 | Minimum absolute delta from the last manual frame needed to start inertia. Range: 1-32767. |
@@ -139,7 +163,10 @@ This module performs the hot-path calculation with 32-bit integer arithmetic. Th
 | `scroll-report-interval-ms` | int | 65 | Interval between scroll inertia updates. Range: 1-65535 ms. |
 | `scroll-threshold-start` | int | 2 | Minimum absolute delta needed to start scroll inertia. Range: 1-32767. |
 | `scroll-threshold-stop` | int | 0 | Scroll inertia stops when both axes are at or below this value. Range: 0 to one less than `scroll-threshold-start`. |
-| `cancel-scroll-inertia-on-ctrl` | bool | false | Stop active scroll inertia and suppress new scroll inertia while Ctrl is held, so Ctrl+wheel does not zoom the host by accident. |
+| `touch-codes` | array | `<INPUT_BTN_TOUCH>` | `INPUT_EV_KEY` codes indicating contact (up to 32). |
+| `cancel-codes` | array | `<INPUT_BTN_TOUCH>` | An `INPUT_EV_KEY` event with a listed code and a nonzero value stops pointer and scroll inertia on the same listener. |
+| `cancel-modifiers` | int | 0 | Holding any selected modifier stops active scroll inertia and suppresses new scroll inertia. Combine ZMK modifiers with `\|`, e.g. `(MOD_LSFT \| MOD_RSFT)` for either Shift. |
+| `cancel-scroll-inertia-on-ctrl` | bool | false | **Deprecated.** Adds both Ctrl keys to `cancel-modifiers`. Holding either Ctrl key stops active scroll inertia and suppresses new scroll inertia. Retained for backward compatibility. Use `cancel-modifiers = <(MOD_LCTL \| MOD_RCTL)>;` instead. |
 
 ### Decay factor range
 

@@ -45,8 +45,15 @@ struct inertia_config {
     uint16_t scroll_interval_ms;
     uint16_t scroll_threshold_start;
     uint16_t scroll_threshold_stop;
-    uint16_t trigger_ms;
-    bool cancel_scroll_inertia_on_ctrl;
+    uint16_t move_trigger_ms;
+    uint16_t scroll_trigger_ms;
+    uint16_t move_release_ms;
+    uint16_t scroll_release_ms;
+    const uint16_t *touch_codes;
+    const uint16_t *cancel_codes;
+    size_t touch_count;
+    size_t cancel_count;
+    uint8_t cancel_modifiers;
 };
 
 struct inertia_motion_state {
@@ -57,6 +64,7 @@ struct inertia_motion_state {
     atomic_t generation;
     bool active;
     bool inertial;
+    bool waiting_for_release;
 };
 
 struct inertia_data;
@@ -67,6 +75,8 @@ struct inertia_stream {
     struct inertia_motion_state scroll;
     struct k_work_delayable move_work;
     struct k_work_delayable scroll_work;
+    uint32_t last_motion_ms;
+    uint32_t active_touches;
 #if IS_ENABLED(CONFIG_ZMK_INPUT_INERTIA_TEST)
     atomic_t move_emit_count;
     atomic_t scroll_emit_count;
@@ -83,8 +93,9 @@ static uint16_t inertia_abs_i16(int16_t value) {
     return value < 0 ? (uint16_t)(-(int32_t)value) : (uint16_t)value;
 }
 
-static bool ctrl_mod_is_active(void) {
-    return (zmk_hid_get_keyboard_report()->body.modifiers & (MOD_LCTL | MOD_RCTL)) != 0;
+static bool scroll_modifier_active(const struct inertia_config *config) {
+    return config->cancel_modifiers &&
+           (zmk_hid_get_keyboard_report()->body.modifiers & config->cancel_modifiers);
 }
 
 static void clear_motion_state(struct inertia_motion_state *motion) {
@@ -96,6 +107,7 @@ static void clear_motion_state(struct inertia_motion_state *motion) {
     motion->remainder_q8[INERTIA_AXIS_Y] = 0;
     motion->active = false;
     motion->inertial = false;
+    motion->waiting_for_release = false;
     inertia_frame_init(&motion->frame);
 }
 
@@ -186,7 +198,7 @@ static void begin_scroll_frame_locked(struct inertia_data *data, struct inertia_
     atomic_inc(&target->scroll.generation);
     if (target->scroll.inertial) {
         clear_motion_state(&target->scroll);
-    } else {
+    } else if (!target->scroll.waiting_for_release) {
         target->scroll.velocity[INERTIA_AXIS_X] = 0;
         target->scroll.velocity[INERTIA_AXIS_Y] = 0;
         target->scroll.remainder_q8[INERTIA_AXIS_X] = 0;
@@ -198,11 +210,26 @@ static void begin_scroll_frame_locked(struct inertia_data *data, struct inertia_
 
 static void finish_motion_frame_locked(struct inertia_motion_state *motion,
                                        struct k_work_delayable *work, uint16_t threshold_start,
-                                       uint16_t trigger_ms) {
+                                       const struct inertia_config *config,
+                                       struct inertia_stream *stream) {
     int16_t value[INERTIA_AXIS_COUNT];
 
     if (!inertia_frame_finish(&motion->frame, value)) {
         return;
+    }
+
+    bool is_scroll = motion == &stream->scroll;
+    if (stream->active_touches) {
+        uint32_t now = k_uptime_get_32();
+        if (is_scroll && value[INERTIA_AXIS_X] == 0 && value[INERTIA_AXIS_Y] == 0) {
+            return;
+        }
+        uint16_t window = is_scroll ? config->scroll_release_ms : config->move_release_ms;
+        if (now - stream->last_motion_ms >= window) {
+            motion->ema[INERTIA_AXIS_X] = 0;
+            motion->ema[INERTIA_AXIS_Y] = 0;
+        }
+        stream->last_motion_ms = now;
     }
 
     for (size_t axis = 0U; axis < INERTIA_AXIS_COUNT; axis++) {
@@ -214,13 +241,43 @@ static void finish_motion_frame_locked(struct inertia_motion_state *motion,
         inertia_abs_i16(value[INERTIA_AXIS_Y]) >= threshold_start) {
         motion->active = true;
         motion->inertial = false;
-        (void)k_work_reschedule_for_queue(zmk_workqueue_lowprio_work_q(), work,
-                                          K_MSEC(trigger_ms));
+        motion->waiting_for_release = stream->active_touches != 0;
+        if (motion->waiting_for_release) {
+            return;
+        }
+        uint16_t delay = is_scroll ? config->scroll_trigger_ms : config->move_trigger_ms;
+        (void)k_work_reschedule_for_queue(zmk_workqueue_lowprio_work_q(), work, K_MSEC(delay));
         return;
     }
 
     (void)k_work_cancel_delayable(work);
     clear_motion_state(motion);
+}
+
+static void release_touch_locked(struct inertia_stream *stream, uint32_t mask,
+                                 const struct inertia_config *config) {
+    if (!(stream->active_touches & mask)) {
+        return;
+    }
+    stream->active_touches &= ~mask;
+    if (stream->active_touches) {
+        return;
+    }
+
+    // Only motion recorded during this contact belongs to the release.
+    bool is_scroll = stream->scroll.waiting_for_release;
+    struct inertia_motion_state *motion = is_scroll ? &stream->scroll : &stream->move;
+    if (!motion->waiting_for_release) {
+        return;
+    }
+    motion->waiting_for_release = false;
+    uint16_t window = is_scroll ? config->scroll_release_ms : config->move_release_ms;
+    if (k_uptime_get_32() - stream->last_motion_ms >= window) {
+        clear_motion_state(motion);
+    } else {
+        k_work_reschedule_for_queue(zmk_workqueue_lowprio_work_q(),
+                                    is_scroll ? &stream->scroll_work : &stream->move_work, K_NO_WAIT);
+    }
 }
 
 static bool decay_motion_locked(struct inertia_motion_state *motion, uint16_t factor_q8,
@@ -253,8 +310,9 @@ static void move_decay_callback(struct k_work *work) {
     atomic_val_t generation;
 
     k_mutex_lock(&data->lock, K_FOREVER);
-    if (!stream->move.active || !decay_motion_locked(&stream->move, config->move_decay_factor_q8,
-                                                     config->move_threshold_stop, output)) {
+    if (stream->move.waiting_for_release || !stream->move.active ||
+        !decay_motion_locked(&stream->move, config->move_decay_factor_q8,
+                             config->move_threshold_stop, output)) {
         k_mutex_unlock(&data->lock);
         return;
     }
@@ -293,11 +351,11 @@ static void scroll_decay_callback(struct k_work *work) {
     atomic_val_t generation;
 
     k_mutex_lock(&data->lock, K_FOREVER);
-    if (!stream->scroll.active) {
+    if (stream->scroll.waiting_for_release || !stream->scroll.active) {
         k_mutex_unlock(&data->lock);
         return;
     }
-    if (config->cancel_scroll_inertia_on_ctrl && ctrl_mod_is_active()) {
+    if (scroll_modifier_active(config)) {
         atomic_inc(&stream->scroll.generation);
         clear_motion_state(&stream->scroll);
         k_mutex_unlock(&data->lock);
@@ -334,6 +392,33 @@ static void scroll_decay_callback(struct k_work *work) {
     k_mutex_unlock(&data->lock);
 }
 
+static void cancel_stream_locked(struct inertia_stream *stream) {
+    if (motion_has_state(&stream->move)) {
+        cancel_move_locked(stream);
+    }
+    if (motion_has_state(&stream->scroll)) {
+        cancel_scroll_locked(stream);
+    }
+}
+
+static int code_index(const uint16_t *codes, size_t count, uint16_t code) {
+    for (size_t i = 0; i < count; i++) {
+        if (codes[i] == code) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static uint32_t get_touch_mask(const struct inertia_config *config, uint16_t code) {
+    int index = code_index(config->touch_codes, config->touch_count, code);
+    return index >= 0 ? BIT(index) : 0;
+}
+
+static bool is_cancel_code(const struct inertia_config *config, uint16_t code) {
+    return code_index(config->cancel_codes, config->cancel_count, code) >= 0;
+}
+
 static int inertia_handle_event(const struct device *dev, struct input_event *event,
                                 uint32_t param1, uint32_t param2,
                                 struct zmk_input_processor_state *state) {
@@ -344,29 +429,46 @@ static int inertia_handle_event(const struct device *dev, struct input_event *ev
     bool move_y = event->type == INPUT_EV_REL && event->code == INPUT_REL_Y;
     bool scroll_x = event->type == INPUT_EV_REL && event->code == INPUT_REL_HWHEEL;
     bool scroll_y = event->type == INPUT_EV_REL && event->code == INPUT_REL_WHEEL;
+    uint32_t touch_mask = 0;
+    bool should_cancel = false;
 
-    ARG_UNUSED(param1);
-    ARG_UNUSED(param2);
+    if (event->type == INPUT_EV_KEY) {
+        touch_mask = get_touch_mask(config, event->code);
+        should_cancel = event->value && is_cancel_code(config, event->code);
+    }
 
-    if (stream == NULL || (!move_x && !move_y && !scroll_x && !scroll_y && !event->sync)) {
+    bool is_motion = move_x || move_y || scroll_x || scroll_y;
+    if (!stream || (!touch_mask && !should_cancel && !is_motion && !event->sync)) {
         return ZMK_INPUT_PROC_CONTINUE;
     }
 
     k_mutex_lock(&data->lock, K_FOREVER);
 
+    if (should_cancel && !touch_mask) {
+        cancel_stream_locked(stream);
+    }
+    if (touch_mask && event->value) {
+        if (should_cancel && !(stream->active_touches & touch_mask)) {
+            // A touch may also close the current manual motion frame.
+            if (!stream->move.frame.open && !stream->move.waiting_for_release &&
+                motion_has_state(&stream->move)) {
+                cancel_move_locked(stream);
+            }
+            if (!stream->scroll.frame.open && !stream->scroll.waiting_for_release &&
+                motion_has_state(&stream->scroll)) {
+                cancel_scroll_locked(stream);
+            }
+        }
+        stream->active_touches |= touch_mask;
+    }
     if (move_x || move_y) {
         begin_move_frame_locked(data, stream);
         inertia_frame_add(&stream->move.frame, move_x ? INERTIA_AXIS_X : INERTIA_AXIS_Y,
                           event->value);
     } else if (scroll_x || scroll_y) {
-        if (config->cancel_scroll_inertia_on_ctrl && ctrl_mod_is_active()) {
+        if (scroll_modifier_active(config)) {
             for (size_t i = 0U; i < INERTIA_STREAM_COUNT; i++) {
-                if (motion_has_state(&data->streams[i].move)) {
-                    cancel_move_locked(&data->streams[i]);
-                }
-                if (motion_has_state(&data->streams[i].scroll)) {
-                    cancel_scroll_locked(&data->streams[i]);
-                }
+                cancel_stream_locked(&data->streams[i]);
             }
             k_mutex_unlock(&data->lock);
             return ZMK_INPUT_PROC_CONTINUE;
@@ -379,9 +481,12 @@ static int inertia_handle_event(const struct device *dev, struct input_event *ev
 
     if (event->sync) {
         finish_motion_frame_locked(&stream->move, &stream->move_work, config->move_threshold_start,
-                                   config->trigger_ms);
+                                   config, stream);
         finish_motion_frame_locked(&stream->scroll, &stream->scroll_work,
-                                   config->scroll_threshold_start, config->trigger_ms);
+                                   config->scroll_threshold_start, config, stream);
+    }
+    if (touch_mask && !event->value) {
+        release_touch_locked(stream, touch_mask, config);
     }
 
     k_mutex_unlock(&data->lock);
@@ -417,7 +522,22 @@ static const struct zmk_input_processor_driver_api inertia_driver_api = {
     .handle_event = inertia_handle_event,
 };
 
+#define CHECK_CODE(node, prop, idx)                                                                \
+    BUILD_ASSERT(DT_PROP_BY_IDX(node, prop, idx) <= UINT16_MAX, "input code exceeds 16 bits");
+
+#define CHECK_CODES(n, prop)                                                                       \
+    COND_CODE_1(DT_INST_NODE_HAS_PROP(n, prop), (DT_INST_FOREACH_PROP_ELEM(n, prop, CHECK_CODE)), ())
+
+#define TIMING_MS(n, prop) DT_INST_PROP_OR(n, prop, DT_INST_PROP(n, trigger_ms))
+#define CHECK_TIMING(n, prop, name)                                                                \
+    BUILD_ASSERT(TIMING_MS(n, prop) > 0 && TIMING_MS(n, prop) <= UINT16_MAX,                       \
+                 name " must be between 1 and 65535");
+
 #define INERTIA_INST(n)                                                                            \
+    CHECK_TIMING(n, move_trigger_ms, "move-trigger-ms")                                             \
+    CHECK_TIMING(n, scroll_trigger_ms, "scroll-trigger-ms")                                         \
+    CHECK_TIMING(n, move_release_ms, "move-release-ms")                                             \
+    CHECK_TIMING(n, scroll_release_ms, "scroll-release-ms")                                         \
     BUILD_ASSERT(DT_INST_PROP(n, move_decay_factor_int) >= 0 &&                                    \
                      DT_INST_PROP(n, move_decay_factor_int) <= 99,                                 \
                  "move-decay-factor-int must be between 0 and 99");                                \
@@ -432,6 +552,13 @@ static const struct zmk_input_processor_driver_api inertia_driver_api = {
                  "scroll-report-interval-ms must be between 1 and 65535");                         \
     BUILD_ASSERT(DT_INST_PROP(n, trigger_ms) > 0 && DT_INST_PROP(n, trigger_ms) <= UINT16_MAX,     \
                  "trigger-ms must be between 1 and 65535");                                        \
+    BUILD_ASSERT(DT_INST_PROP(n, cancel_modifiers) <= UINT8_MAX,                                   \
+                 "cancel-modifiers must be an 8-bit ZMK modifier mask");                          \
+    CHECK_CODES(n, touch_codes)                                                                    \
+    CHECK_CODES(n, cancel_codes)                                                                   \
+    static const uint16_t touch_codes_##n[] = DT_INST_PROP_OR(n, touch_codes, {INPUT_BTN_TOUCH});  \
+    static const uint16_t cancel_codes_##n[] = DT_INST_PROP_OR(n, cancel_codes, {INPUT_BTN_TOUCH}); \
+    BUILD_ASSERT(ARRAY_SIZE(touch_codes_##n) <= 32, "touch-codes supports at most 32 codes");       \
     BUILD_ASSERT(DT_INST_PROP(n, move_threshold_start) > 0 &&                                      \
                      DT_INST_PROP(n, move_threshold_start) <= INT16_MAX,                           \
                  "move-threshold-start must be between 1 and 32767");                              \
@@ -454,8 +581,17 @@ static const struct zmk_input_processor_driver_api inertia_driver_api = {
         .scroll_interval_ms = DT_INST_PROP(n, scroll_report_interval_ms),                          \
         .scroll_threshold_start = DT_INST_PROP(n, scroll_threshold_start),                         \
         .scroll_threshold_stop = DT_INST_PROP(n, scroll_threshold_stop),                           \
-        .trigger_ms = DT_INST_PROP(n, trigger_ms),                                                 \
-        .cancel_scroll_inertia_on_ctrl = DT_INST_PROP(n, cancel_scroll_inertia_on_ctrl),           \
+        .touch_codes = touch_codes_##n,                                                            \
+        .touch_count = ARRAY_SIZE(touch_codes_##n),                                                \
+        .cancel_codes = cancel_codes_##n,                                                          \
+        .cancel_count = ARRAY_SIZE(cancel_codes_##n),                                              \
+        .move_trigger_ms = TIMING_MS(n, move_trigger_ms),                                          \
+        .scroll_trigger_ms = TIMING_MS(n, scroll_trigger_ms),                                      \
+        .move_release_ms = TIMING_MS(n, move_release_ms),                                          \
+        .scroll_release_ms = TIMING_MS(n, scroll_release_ms),                                      \
+        .cancel_modifiers = DT_INST_PROP(n, cancel_modifiers) |                                    \
+                            (DT_INST_PROP(n, cancel_scroll_inertia_on_ctrl)                        \
+                                 ? (MOD_LCTL | MOD_RCTL) : 0),                                     \
     };                                                                                             \
     static struct inertia_data processor_inertia_data_##n;                                         \
     DEVICE_DT_INST_DEFINE(n, inertia_init, NULL, &processor_inertia_data_##n,                      \
